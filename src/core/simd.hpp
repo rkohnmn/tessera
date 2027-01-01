@@ -88,7 +88,12 @@ inline constexpr std::uint64_t kHighBits = 0x8080808080808080ull;
     const std::uint64_t pattern = splat(c);
     std::uint64_t count = 0;
     while (end - p >= 8) {
-        count += static_cast<std::uint64_t>(std::popcount(zero_mask(load64(p) ^ pattern)));
+        // zero_mask can set a high bit for a non-matching byte after a borrow,
+        // so a set bit is only a candidate. Count the bytes themselves.
+        const std::uint64_t mask = zero_mask(load64(p) ^ pattern);
+        if (mask != 0) {
+            for (int i = 0; i < 8; ++i) count += (p[i] == c) ? 1u : 0u;
+        }
         p += 8;
     }
     for (; p < end; ++p) {

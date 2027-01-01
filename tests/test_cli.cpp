@@ -18,6 +18,10 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#  include <sys/stat.h>
+#endif
+
 #if defined(_WIN32)
 #  include <io.h>
 #  define TESS_DUP _dup
@@ -162,3 +166,15 @@ TEST(cli_explicit_help_returns_zero) {
     CHECK_EQ(result.code, 0);
     CHECK(result.stderr_text.empty());
 }
+
+#if !defined(_WIN32)
+TEST(cli_fifo_is_rejected_instead_of_hanging) {
+    const std::string path = testing::temp_path("cli_fifo");
+    std::remove(path.c_str());
+    CHECK_EQ(::mkfifo(path.c_str(), 0600), 0);
+    const RunResult result = run_cli({"info", path});
+    CHECK_EQ(result.code, 1);
+    CHECK(result.stderr_text.find("not a regular file") != std::string::npos);
+    std::remove(path.c_str());
+}
+#endif

@@ -430,14 +430,17 @@ int command_export(AppContext& context) {
                         payload.push_back(':');
                         const std::string_view value = c < row.size() ? std::string_view(row[c]) : std::string_view();
                         if (value.empty()) payload.append("null");
-                        else if (c < result.types.size() && is_numeric(result.types[c])) payload.append(value);
+                        else if (c < result.types.size() && is_numeric(result.types[c]) &&
+                                 io::is_json_number(value))
+                            payload.append(value);
                         else append_json_string(payload, value);
                     }
                     payload.append("}\n");
                 }
             }
-            std::fwrite(payload.data(), 1, payload.size(), file);
-            std::fclose(file);
+            const bool wrote = payload.empty() || std::fwrite(payload.data(), 1, payload.size(), file) == payload.size();
+            const bool closed = std::fclose(file) == 0;
+            if (!wrote || !closed) throw Error("export to '" + output + "' failed");
             if (!context.options.quiet) {
                 std::fprintf(stderr, "wrote %s · %s · %s\n", output.c_str(), format_bytes(payload.size()).c_str(),
                              format_count(result.rows.size()).c_str());

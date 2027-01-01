@@ -11,6 +11,36 @@
 #include <cstring>
 
 namespace tess::io {
+
+/// True when `value` is a JSON number, so a numeric column can emit it raw.
+/// Dirty cells in an otherwise numeric column (`n/a`, `1.2.3`) must be quoted
+/// or the export is not valid JSON.
+bool is_json_number(std::string_view value) {
+    if (value.empty()) return false;
+    std::size_t i = 0;
+    if (value[0] == '-') ++i;
+    if (i >= value.size()) return false;
+    if (value[i] == '0') {
+        ++i;
+    } else if (value[i] >= '1' && value[i] <= '9') {
+        while (i < value.size() && value[i] >= '0' && value[i] <= '9') ++i;
+    } else {
+        return false;
+    }
+    if (i < value.size() && value[i] == '.') {
+        ++i;
+        if (i >= value.size() || value[i] < '0' || value[i] > '9') return false;
+        while (i < value.size() && value[i] >= '0' && value[i] <= '9') ++i;
+    }
+    if (i < value.size() && (value[i] == 'e' || value[i] == 'E')) {
+        ++i;
+        if (i < value.size() && (value[i] == '+' || value[i] == '-')) ++i;
+        if (i >= value.size() || value[i] < '0' || value[i] > '9') return false;
+        while (i < value.size() && value[i] >= '0' && value[i] <= '9') ++i;
+    }
+    return i == value.size();
+}
+
 namespace {
 
 constexpr std::size_t kFlushThreshold = 1u << 20; // 1 MiB
@@ -122,7 +152,7 @@ ExportStats export_rows(const Dataset& dataset, const std::vector<std::uint64_t>
                 const ColumnType type = dataset.column_type(targets[c]);
                 if (value.empty()) {
                     buffer.append("null");
-                } else if (is_numeric(type)) {
+                } else if (is_numeric(type) && is_json_number(value)) {
                     buffer.append(value);
                 } else if (type == ColumnType::Boolean) {
                     bool b = false;
@@ -175,7 +205,7 @@ void write_result(std::ostream& out, const query::ResultSet& result, OutputForma
                 const bool numeric_column = c < result.types.size() && is_numeric(result.types[c]);
                 if (value.empty()) {
                     line.append("null");
-                } else if (numeric_column) {
+                } else if (numeric_column && is_json_number(value)) {
                     line.append(value);
                 } else {
                     append_json_string(line, value);

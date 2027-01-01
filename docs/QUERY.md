@@ -115,8 +115,9 @@ SELECT * WHERE customer_id NOT IN ('C0', 'C1')
 ### Arithmetic and string operators
 
 `+ - * / %` work on numbers; `||` concatenates. Integer arithmetic stays integer, `/` by zero yields
-NULL rather than an error, and `%` is the remainder. Comparison against NULL is always false, as in
-SQL — use `IS NULL`.
+NULL rather than an error, and `%` is the remainder. Integer overflow (`+`, `-`, `*`, and
+`INT64_MIN / -1`) also yields NULL, so one bad row cannot wrap or abort a scan. Comparison against
+NULL is always false, as in SQL — use `IS NULL`.
 
 ```sql
 SELECT order_id, revenue * (1 - discount_pct / 100.0) AS net
@@ -186,7 +187,7 @@ without materialising the full output.
 |---|---|
 | `lower(s)` `upper(s)` | case conversion (ASCII) |
 | `trim(s)` `ltrim(s)` `rtrim(s)` | strip surrounding whitespace |
-| `len(s)` / `length(s)` | byte length |
+| `len(s)` / `length(s)` | character length (Unicode code points, not bytes) |
 | `substr(s, start[, len])` | 1-based substring, also spelled `substring` |
 | `replace(s, from, to)` | replace all occurrences |
 | `concat(a, b, …)` | concatenate 1–64 arguments |

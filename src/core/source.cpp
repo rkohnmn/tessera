@@ -104,6 +104,10 @@ std::shared_ptr<Source> Source::open_file(const std::string& path) {
         CloseHandle(file);
         fail("'" + path + "' is a directory, not a file");
     }
+    if (GetFileType(file) != FILE_TYPE_DISK) {
+        CloseHandle(file);
+        fail("'" + path + "' is not a regular file");
+    }
 
     ULARGE_INTEGER ft{};
     ft.LowPart = info.ftLastWriteTime.dwLowDateTime;
@@ -129,7 +133,8 @@ std::shared_ptr<Source> Source::open_file(const std::string& path) {
         src->data_ = static_cast<const char*>(view);
     }
 #else
-    const int fd = ::open(path.c_str(), O_RDONLY);
+    // O_NONBLOCK so a FIFO returns immediately instead of waiting for a writer.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
     if (fd < 0) {
         fail("cannot open '" + path + "' (" + errno_text() + ")");
     }
@@ -141,6 +146,10 @@ std::shared_ptr<Source> Source::open_file(const std::string& path) {
     if (S_ISDIR(st.st_mode)) {
         ::close(fd);
         fail("'" + path + "' is a directory, not a file");
+    }
+    if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        fail("'" + path + "' is not a regular file");
     }
     src->fd_ = fd;
     src->size_ = static_cast<std::uint64_t>(st.st_size);

@@ -240,6 +240,8 @@ TEST(like_is_case_insensitive_and_escaped) {
     CHECK(!like_match("axb", "a\\_b"));
     CHECK(like_match("abc", "a_c"));
     CHECK(!like_match("abc", "a_"));
+    CHECK(like_match("é", "_"));
+    CHECK(!like_match("é", "__"));
 }
 
 TEST(filter_rows_reports_scanned_count) {
@@ -253,6 +255,75 @@ TEST(search_rows_is_case_insensitive) {
     const auto rows = search_rows(*corpus(), "GAMMA", {}, {});
     CHECK_EQ(rows.size(), std::size_t{1});
     CHECK_EQ(rows[0], std::uint64_t{3});
+}
+
+TEST(distinct_limit_applies_after_deduplication) {
+    OpenOptions options;
+    options.header = true;
+    const auto dataset = Dataset::parse("id,region\n1,EU\n2,EU\n3,US\n4,APAC\n", "distinct.csv", options);
+    std::string error;
+    auto query = parse_query("select distinct region from t limit 2", *dataset, error);
+    CHECK(query.has_value());
+    const ResultSet result = execute(*dataset, *query, {});
+    CHECK_EQ(result.rows.size(), std::size_t{2});
+    CHECK_EQ(result.rows[0][0], std::string("EU"));
+    CHECK_EQ(result.rows[1][0], std::string("US"));
+}
+
+TEST(distinct_and_group_keys_do_not_collide_on_unit_separator) {
+    std::string text = "a,b\n";
+    text += "x";
+    text.push_back('\x1f');
+    text += "y,z\n";
+    text += "x,y";
+    text.push_back('\x1f');
+    text += "z\n";
+    OpenOptions options;
+    options.header = true;
+    const auto dataset = Dataset::parse(text, "sep.csv", options);
+    std::string error;
+    auto distinct = parse_query("select distinct a, b from t", *dataset, error);
+    CHECK(distinct.has_value());
+    CHECK_EQ(execute(*dataset, *distinct, {}).rows.size(), std::size_t{2});
+    auto grouped = parse_query("select a, b, count(*) from t group by a, b", *dataset, error);
+    CHECK(grouped.has_value());
+    CHECK_EQ(execute(*dataset, *grouped, {}).rows.size(), std::size_t{2});
+}
+
+TEST(integer_overflow_and_int64_min_division_are_safe) {
+    OpenOptions options;
+    options.header = true;
+    const auto dataset = Dataset::parse(
+        "n\n9223372036854775807\n-9223372036854775808\n", "ints.csv", options);
+    std::string error;
+    auto add = parse_query("select n + 1 from t", *dataset, error);
+    CHECK(add.has_value());
+    const ResultSet added = execute(*dataset, *add, {});
+    CHECK(added.rows[0][0].empty()); // overflow -> NULL
+    auto div = parse_query("select n / -1 from t", *dataset, error);
+    CHECK(div.has_value());
+    const ResultSet divided = execute(*dataset, *div, {});
+    CHECK_EQ(divided.rows[0][0], std::string("-9223372036854775807"));
+    CHECK(divided.rows[1][0].empty());
+    auto mod = parse_query("select n % -1 from t", *dataset, error);
+    CHECK(mod.has_value());
+    const ResultSet remainder = execute(*dataset, *mod, {});
+    CHECK_EQ(remainder.rows[1][0], std::string("0"));
+    auto absq = parse_query("select abs(n) from t", *dataset, error);
+    CHECK(absq.has_value());
+    const ResultSet absolute = execute(*dataset, *absq, {});
+    CHECK_NEAR(std::stod(absolute.rows[1][0]), 9223372036854775808.0, 1.0e7);
+}
+
+TEST(substr_accepts_a_huge_length) {
+    OpenOptions options;
+    options.header = true;
+    const auto dataset = Dataset::parse("s\nabc\n", "s.csv", options);
+    std::string error;
+    auto query = parse_query("select substr(s, 2, 9223372036854775807) from t", *dataset, error);
+    CHECK(query.has_value());
+    const ResultSet sliced = execute(*dataset, *query, {});
+    CHECK_EQ(sliced.rows[0][0], std::string("bc"));
 }
 
 TEST(sort_rows_is_stable_and_null_last) {

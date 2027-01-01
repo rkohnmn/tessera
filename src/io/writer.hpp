@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tess::io {
@@ -35,5 +36,8 @@ struct ExportStats {
 
 /// Serialises an already-materialised result set (used by `tessera query`).
 void write_result(std::ostream& out, const query::ResultSet& result, OutputFormat format);
+
+/// True when `value` can be emitted as a raw JSON number.
+[[nodiscard]] bool is_json_number(std::string_view value);
 
 } // namespace tess::io
