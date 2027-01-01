@@ -89,11 +89,20 @@ bool looks_numeric(std::string_view field) {
     return false;
 }
 
-bool looks_typed(std::string_view field) {
+bool looks_numeric_or_time(std::string_view field) {
     if (looks_numeric(field)) return true;
-    bool b = false;
-    if (parse_bool(field, b)) return true;
     return parse_timestamp(field).has_value();
+}
+
+bool looks_typed(std::string_view field) {
+    if (looks_numeric_or_time(field)) return true;
+    bool b = false;
+    return parse_bool(field, b);
+}
+
+bool looks_bool(std::string_view field) {
+    bool b = false;
+    return parse_bool(trim(field), b);
 }
 
 bool is_json_line(std::string_view line) {
@@ -635,7 +644,9 @@ SniffResult sniff(const char* data, std::uint64_t size, const SniffOptions& opti
         std::size_t typed_first = 0, typed_second = 0;
         for (const auto& f : first_fields) {
             const auto span = std::string_view(record_text(text, records[0])).substr(f.offset, f.length);
-            if (looks_typed(span)) ++typed_first;
+            // Boolean spellings such as `n`, `y` and `id` are also common
+            // column names, so they must not disqualify a header row.
+            if (looks_numeric_or_time(span)) ++typed_first;
         }
         for (const auto& f : second_fields) {
             const auto span = std::string_view(record_text(text, records[1])).substr(f.offset, f.length);
@@ -663,7 +674,16 @@ SniffResult sniff(const char* data, std::uint64_t size, const SniffOptions& opti
             }
         }
         if (names_ok && all_identical) names_ok = false;
-        header = names_ok && typed_first == 0 && typed_second > 0;
+        bool first_all_bool = !first_fields.empty();
+        for (const auto& f : first_fields) {
+            const auto name =
+                trim(std::string_view(record_text(text, records[0])).substr(f.offset, f.length));
+            if (!looks_bool(name)) {
+                first_all_bool = false;
+                break;
+            }
+        }
+        header = names_ok && typed_first == 0 && typed_second > 0 && !first_all_bool;
         if (!header && names_ok && typed_first == 0 && typed_second == 0) {
             // All-text file: a header is still likely if names look like identifiers.
             bool identifier_like = !first_fields.empty();
@@ -683,7 +703,9 @@ SniffResult sniff(const char* data, std::uint64_t size, const SniffOptions& opti
                 }
                 if (!identifier_like) break;
             }
-            if (identifier_like && records.size() >= 8) header = true;
+            // A file whose first rows are all boolean spellings (`y,n`) is data,
+            // not a header, even when those tokens look like identifiers.
+            if (identifier_like && !first_all_bool && records.size() >= 8) header = true;
         }
         if (header) d.notes.emplace_back("first record treated as a header (names are text, data below is typed)");
         else d.notes.emplace_back("no header row detected (first record contains values)");

@@ -7,6 +7,9 @@
 #include "harness.hpp"
 
 #include "common/util.hpp"
+#include "core/simd.hpp"
+
+#include <string>
 
 using namespace tess;
 
@@ -152,6 +155,20 @@ TEST(trim_only_strips_ascii_whitespace) {
     CHECK_EQ(std::string(trim("   ")), std::string());
     CHECK_EQ(std::string(lstrip("  x  ")), std::string("x  "));
     CHECK_EQ(std::string(rstrip("  x  ")), std::string("  x"));
+}
+
+TEST(swar_count_byte_matches_a_scalar_scan) {
+    const std::string sample{
+        "\x17\x80\x3c\x9d\xbd\x6f\x47\x68\x54\x41\x8b\x18\xa0\x8f\x8e\x5a"
+        "\x39\x7b\xab\x67\x93\x83\x80\x82\x11\x8d\xa6\xb1\x22\xa9\xfe\x30"
+        "\x0b\x49\x4f\xd5\xb8\x8d\x29\x3c\xcc\x44\x6e\xbd\x6d\xe7\x02",
+        47};
+    std::uint64_t naive = 0;
+    for (unsigned char ch : sample) naive += (ch == 0x8f) ? 1u : 0u;
+    CHECK_EQ(swar::count_byte(sample.data(), sample.data() + sample.size(), static_cast<char>(0x8f)), naive);
+
+    char zeros[8] = {0, 0, 0, 1, 0, 0, 0, 0};
+    CHECK_EQ(swar::count_byte(zeros, zeros + 8, '\0'), std::uint64_t{7});
 }
 
 TEST(number_appenders_match_formatters) {

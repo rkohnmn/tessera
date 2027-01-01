@@ -19,6 +19,56 @@ namespace {
 // ── Comparisons ─────────────────────────────────────────────────────────────
 int sign_of(int value) noexcept { return (value > 0) - (value < 0); }
 
+bool add_overflow(std::int64_t a, std::int64_t b, std::int64_t& out) noexcept {
+    if (b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) return true;
+    if (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b) return true;
+    out = a + b;
+    return false;
+}
+
+bool sub_overflow(std::int64_t a, std::int64_t b, std::int64_t& out) noexcept {
+    if (b > 0 && a < std::numeric_limits<std::int64_t>::min() + b) return true;
+    if (b < 0 && a > std::numeric_limits<std::int64_t>::max() + b) return true;
+    out = a - b;
+    return false;
+}
+
+bool mul_overflow(std::int64_t a, std::int64_t b, std::int64_t& out) noexcept {
+    if (a == 0 || b == 0) {
+        out = 0;
+        return false;
+    }
+    if (a == -1) {
+        if (b == std::numeric_limits<std::int64_t>::min()) return true;
+        out = -b;
+        return false;
+    }
+    if (b == -1) {
+        if (a == std::numeric_limits<std::int64_t>::min()) return true;
+        out = -a;
+        return false;
+    }
+    if (a > 0) {
+        if (b > 0) {
+            if (a > std::numeric_limits<std::int64_t>::max() / b) return true;
+        } else if (b < std::numeric_limits<std::int64_t>::min() / a) {
+            return true;
+        }
+    } else if (b > 0) {
+        if (a < std::numeric_limits<std::int64_t>::min() / b) return true;
+    } else if (a < std::numeric_limits<std::int64_t>::max() / b) {
+        return true;
+    }
+    out = a * b;
+    return false;
+}
+
+void append_keyed(std::string& out, std::string_view value) {
+    const std::uint64_t n = value.size();
+    for (int i = 0; i < 8; ++i) out.push_back(static_cast<char>((n >> (8 * i)) & 0xFFu));
+    out.append(value);
+}
+
 int compare_strings(std::string_view a, std::string_view b) noexcept {
     const int cmp = a.compare(b);
     return sign_of(cmp);
@@ -291,18 +341,40 @@ private:
         const bool both_int = a.kind == ValueKind::Int && b.kind == ValueKind::Int;
         switch (e.op) {
             case BinOp::Add:
-                return both_int ? Value::integer(a.i + b.i) : Value::real(a.as_double() + b.as_double());
+                if (both_int) {
+                    std::int64_t out = 0;
+                    if (add_overflow(a.i, b.i, out)) return Value::null();
+                    return Value::integer(out);
+                }
+                return Value::real(a.as_double() + b.as_double());
             case BinOp::Sub:
-                return both_int ? Value::integer(a.i - b.i) : Value::real(a.as_double() - b.as_double());
+                if (both_int) {
+                    std::int64_t out = 0;
+                    if (sub_overflow(a.i, b.i, out)) return Value::null();
+                    return Value::integer(out);
+                }
+                return Value::real(a.as_double() - b.as_double());
             case BinOp::Mul:
-                return both_int ? Value::integer(a.i * b.i) : Value::real(a.as_double() * b.as_double());
+                if (both_int) {
+                    std::int64_t out = 0;
+                    if (mul_overflow(a.i, b.i, out)) return Value::null();
+                    return Value::integer(out);
+                }
+                return Value::real(a.as_double() * b.as_double());
             case BinOp::Div:
                 if (b.as_double() == 0.0) return Value::null();
-                if (both_int && a.i % b.i == 0) return Value::integer(a.i / b.i);
+                if (both_int) {
+                    if (b.i == -1 && a.i == std::numeric_limits<std::int64_t>::min()) return Value::null();
+                    if (a.i % b.i == 0) return Value::integer(a.i / b.i);
+                }
                 return Value::real(a.as_double() / b.as_double());
             case BinOp::Mod:
                 if (b.as_double() == 0.0) return Value::null();
-                if (both_int) return Value::integer(a.i % b.i);
+                if (both_int) {
+                    // INT64_MIN % -1 is undefined in C++ and raises SIGFPE on x86.
+                    if (b.i == -1) return Value::integer(0);
+                    return Value::integer(a.i % b.i);
+                }
                 return Value::real(std::fmod(a.as_double(), b.as_double()));
             default: return Value::null();
         }
@@ -404,10 +476,14 @@ private:
             std::size_t byte_start = text.size();
             std::size_t byte_end = text.size();
             std::int64_t index = 0;
+            const bool length_unbounded =
+                length < 0 || from > std::numeric_limits<std::int64_t>::max() - length;
+            const std::int64_t stop = length_unbounded ? std::numeric_limits<std::int64_t>::max()
+                                                       : from + std::max<std::int64_t>(0, length);
             for (std::size_t i = 0; i < text.size();) {
                 const Rune r = decode_rune(text, i);
                 if (index == from) byte_start = i;
-                if (index == from + length) {
+                if (index == stop) {
                     byte_end = i;
                     break;
                 }
@@ -435,7 +511,13 @@ private:
         if (name == "abs") {
             const Value v = arg(0);
             if (!v.is_numeric()) return Value::null();
-            return v.kind == ValueKind::Int ? Value::integer(std::llabs(v.i)) : Value::real(std::fabs(v.d));
+            if (v.kind == ValueKind::Int) {
+                if (v.i == std::numeric_limits<std::int64_t>::min()) {
+                    return Value::real(-static_cast<double>(v.i));
+                }
+                return Value::integer(v.i < 0 ? -v.i : v.i);
+            }
+            return Value::real(std::fabs(v.d));
         }
         if (name == "round" || name == "floor" || name == "ceil" || name == "ceiling") {
             const Value v = arg(0);
@@ -517,10 +599,7 @@ std::vector<Output> build_outputs(const Dataset& dataset, const Query& query) {
 
 std::string join_row(const std::vector<std::string>& cells) {
     std::string out;
-    for (std::size_t i = 0; i < cells.size(); ++i) {
-        if (i) out.push_back('\x1f');
-        out.append(cells[i]);
-    }
+    for (const auto& cell : cells) append_keyed(out, cell);
     return out;
 }
 
@@ -550,31 +629,47 @@ int compare_values(const Value& a, const Value& b) noexcept {
 
 bool like_match(std::string_view text, std::string_view pattern) noexcept {
     // Iterative wildcard matcher with single-star backtracking: no recursion,
-    // no allocation, linear in the common case.
+    // no allocation, linear in the common case. `_` matches one UTF-8 character,
+    // not one byte, so a two-byte letter is a single wildcard.
     std::size_t ti = 0, pi = 0;
     std::size_t star_pi = std::string_view::npos;
     std::size_t star_ti = 0;
-    const auto equals = [](char a, char b) { return lower_ascii(a) == lower_ascii(b); };
+    const auto fold = [](char32_t cp) {
+        if (cp >= 'A' && cp <= 'Z') return static_cast<char32_t>(cp + 32);
+        return cp;
+    };
+    const auto same = [&](const Rune& a, const Rune& b) { return fold(a.codepoint) == fold(b.codepoint); };
 
     while (ti < text.size()) {
+        const Rune tr = decode_rune(text, ti);
         if (pi < pattern.size() && pattern[pi] == '\\' && pi + 1 < pattern.size()) {
-            if (equals(text[ti], pattern[pi + 1])) {
-                ti += 1;
-                pi += 2;
+            const Rune pr = decode_rune(pattern, pi + 1);
+            if (same(tr, pr)) {
+                ti += static_cast<std::size_t>(tr.length);
+                pi += 1 + static_cast<std::size_t>(pr.length);
                 continue;
             }
         } else if (pi < pattern.size() && pattern[pi] == '%') {
             star_pi = pi++;
             star_ti = ti;
             continue;
-        } else if (pi < pattern.size() && (pattern[pi] == '_' || equals(text[ti], pattern[pi]))) {
-            ++ti;
+        } else if (pi < pattern.size() && pattern[pi] == '_') {
+            ti += static_cast<std::size_t>(tr.length);
             ++pi;
             continue;
+        } else if (pi < pattern.size()) {
+            const Rune pr = decode_rune(pattern, pi);
+            if (same(tr, pr)) {
+                ti += static_cast<std::size_t>(tr.length);
+                pi += static_cast<std::size_t>(pr.length);
+                continue;
+            }
         }
         if (star_pi != std::string_view::npos) {
             pi = star_pi + 1;
-            ti = ++star_ti;
+            const Rune skipped = decode_rune(text, star_ti);
+            star_ti += static_cast<std::size_t>(skipped.length);
+            ti = star_ti;
             continue;
         }
         return false;
@@ -804,10 +899,12 @@ ResultSet execute(const Dataset& dataset, const Query& query, const RunOptions& 
                 ++scanned;
                 if (query.where && !eval.truth(*query.where, row, nullptr)) continue;
                 ++result.matched;
-                if (result.matched <= query.offset) continue;
+                // DISTINCT must see every match: LIMIT applies to unique rows,
+                // and OFFSET skips unique rows, not the raw input.
+                if (!query.distinct && result.matched <= query.offset) continue;
                 std::vector<std::string> cells = evaluate_outputs(row, nullptr);
                 result.rows.push_back(std::move(cells));
-                if (limited && result.rows.size() >= cap) {
+                if (!query.distinct && limited && result.rows.size() >= cap) {
                     result.truncated = true;
                     break;
                 }
@@ -827,14 +924,16 @@ ResultSet execute(const Dataset& dataset, const Query& query, const RunOptions& 
             }
             result.matched = matched_rows.size();
             sort_rows(dataset, matched_rows, query.order_by, run);
-            const std::size_t begin = static_cast<std::size_t>(std::min<std::uint64_t>(query.offset, matched_rows.size()));
-            const std::size_t end = limited
+            const std::size_t begin = query.distinct
+                                          ? 0
+                                          : static_cast<std::size_t>(std::min<std::uint64_t>(query.offset, matched_rows.size()));
+            const std::size_t end = (!query.distinct && limited)
                                         ? std::min<std::size_t>(matched_rows.size(), begin + static_cast<std::size_t>(cap))
                                         : matched_rows.size();
             for (std::size_t i = begin; i < end; ++i) {
                 result.rows.push_back(evaluate_outputs(matched_rows[i], nullptr));
             }
-            result.truncated = limited && (matched_rows.size() > end);
+            result.truncated = !query.distinct && limited && (matched_rows.size() > end);
         }
         result.scanned = scanned;
 
@@ -846,6 +945,19 @@ ResultSet execute(const Dataset& dataset, const Query& query, const RunOptions& 
                 if (seen.insert(join_row(row)).second) unique.push_back(std::move(row));
             }
             result.rows.swap(unique);
+            if (query.offset > 0 || limited) {
+                const std::size_t begin =
+                    static_cast<std::size_t>(std::min<std::uint64_t>(query.offset, result.rows.size()));
+                const std::size_t end = limited
+                                            ? std::min<std::size_t>(result.rows.size(), begin + static_cast<std::size_t>(cap))
+                                            : result.rows.size();
+                if (begin > 0 || end < result.rows.size()) {
+                    std::vector<std::vector<std::string>> sliced(result.rows.begin() + static_cast<std::ptrdiff_t>(begin),
+                                                                 result.rows.begin() + static_cast<std::ptrdiff_t>(end));
+                    result.truncated = limited && result.rows.size() > end;
+                    result.rows.swap(sliced);
+                }
+            }
         }
     } else {
         // ── Aggregation ─────────────────────────────────────────────────────
@@ -877,8 +989,7 @@ ResultSet execute(const Dataset& dataset, const Query& query, const RunOptions& 
 
             std::string key;
             for (const auto& group_expr : query.group_by) {
-                key.append(eval.eval(*group_expr, row, nullptr).display());
-                key.push_back('\x1f');
+                append_keyed(key, eval.eval(*group_expr, row, nullptr).display());
             }
             auto [it, inserted] = groups.try_emplace(key, Group{});
             Group& group = it->second;
@@ -963,6 +1074,16 @@ ResultSet execute(const Dataset& dataset, const Query& query, const RunOptions& 
         } else {
             std::stable_sort(emitted.begin(), emitted.end(),
                              [](const Emitted& a, const Emitted& b) { return a.first_row < b.first_row; });
+        }
+
+        if (query.distinct) {
+            std::unordered_set<std::string> seen;
+            std::vector<Emitted> unique;
+            unique.reserve(emitted.size());
+            for (auto& row : emitted) {
+                if (seen.insert(join_row(row.cells)).second) unique.push_back(std::move(row));
+            }
+            emitted.swap(unique);
         }
 
         const std::size_t begin = static_cast<std::size_t>(std::min<std::uint64_t>(query.offset, emitted.size()));

@@ -154,6 +154,27 @@ TEST(export_jsonl_emits_one_object_per_row) {
     std::remove(temp_path("test_export_src3.csv").c_str());
 }
 
+TEST(export_jsonl_quotes_dirty_cells_in_numeric_columns) {
+    const std::string path = temp_path("test_export_dirty.jsonl");
+    // Infer from the first two numeric rows so the column is typed float, then
+    // a later dirty cell must still be valid JSON.
+    write_file(temp_path("test_export_dirty.csv"),
+               "id,n\n1,1.5\n2,2.5\n3,3.5\n4,4.5\n5,5.5\n6,6.5\n7,7.5\n8,8.5\n9,n/a\n10,9.5\n");
+    OpenOptions options;
+    options.use_sidecar = false;
+    options.header = true;
+    options.infer_rows = 4;
+    auto dataset = Dataset::open(temp_path("test_export_dirty.csv"), options);
+    CHECK_EQ(std::string(to_string(dataset->column_type(1))), std::string("float"));
+    const auto dirty_stats = io::export_rows(*dataset, nullptr, {}, path, io::OutputFormat::JsonLines, {});
+    CHECK_EQ(dirty_stats.rows, std::uint64_t{10});
+    const std::string jsonl = read_back(path);
+    CHECK(jsonl.find("\"n\":\"n/a\"") != std::string::npos);
+    CHECK(jsonl.find("\"n\":1.5") != std::string::npos);
+    std::remove(path.c_str());
+    std::remove(temp_path("test_export_dirty.csv").c_str());
+}
+
 TEST(export_respects_row_selection_and_columns) {
     const std::string path = temp_path("test_export_subset.csv");
     const std::string original = "id,name,units\n1,alpha,3\n2,beta,4\n3,gamma,5\n";

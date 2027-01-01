@@ -55,7 +55,9 @@ void draw_right(Screen& screen, int y, int right_edge, std::string_view text, co
 
 std::string zero_padded(std::uint64_t value, int width) {
     std::string text = format_count(value);
-    if (static_cast<int>(text.size()) < width) text.insert(0, static_cast<std::size_t>(width) - text.size(), ' ');
+    if (width > 0 && text.size() < static_cast<std::size_t>(width)) {
+        text.insert(0, static_cast<std::size_t>(width) - text.size(), ' ');
+    }
     return text;
 }
 

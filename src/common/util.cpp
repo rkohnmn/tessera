@@ -15,6 +15,10 @@
 #include <cstring>
 #include <limits>
 
+#if !defined(TESSERA_WINDOWS)
+#  include <sys/stat.h>
+#endif
+
 #if defined(TESSERA_WINDOWS)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -775,10 +779,9 @@ std::FILE* fopen_utf8(const std::string& path, const char* mode) {
 }
 
 bool file_exists(const std::string& path) {
-    std::FILE* probe = std::fopen(path.c_str(), "rb");
-    if (probe == nullptr) return false;
-    std::fclose(probe);
-    return true;
+    // stat, not fopen: opening a FIFO for reading blocks until a writer appears.
+    struct stat st {};
+    return ::stat(path.c_str(), &st) == 0;
 }
 
 #endif

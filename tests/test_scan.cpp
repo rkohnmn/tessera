@@ -60,6 +60,13 @@ TEST(sniff_ignores_delimiters_inside_quotes) {
     CHECK_EQ(result.first_record_fields, std::uint32_t{2});
 }
 
+TEST(sniff_header_allows_boolean_spellings_as_column_names) {
+    const auto named_n = sniff_text("id,n\n1,3\n2,7\n");
+    CHECK(named_n.dialect.has_header);
+    const auto yn = sniff_text("y,n\ny,n\ny,n\nn,y\ny,n\nn,y\ny,n\nn,y\n");
+    CHECK(!yn.dialect.has_header);
+}
+
 TEST(sniff_headerless_numeric_file) {
     const auto result = sniff_text("1,2,3\n4,5,6\n7,8,9\n");
     CHECK_EQ(result.dialect.delimiter, ',');
